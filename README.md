@@ -27,6 +27,8 @@ artex-global/
 ├── src/
 │   ├── json.c crypto.c config.c db.c guard.c llm.c traffic.c
 │   ├── agent.c engine.c report.c server.c gui.c main.c
+├── mockAgent/
+│   └── mock_agent.py     # Toy-smart mock LLM API server & HTTP->HTTPS gateway (--upstream)
 └── tests/
     └── test_artex.c      # Unit + integration + headless Raven GUI test suite
 ```

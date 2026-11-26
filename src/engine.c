@@ -102,6 +102,74 @@ static void emit_activity(artex_engine_t *eng, int64_t task_id, int64_t node_id,
     }
 }
 
+static bool dispatch_llm_actions(artex_engine_t *eng, int64_t task_id, int64_t owner_node_id,
+                                 const char *worker_name, const char *text,
+                                 char **out_reply, bool *out_recorded_fact) {
+    if (out_reply) *out_reply = NULL;
+    if (out_recorded_fact) *out_recorded_fact = false;
+    if (!text || !text[0]) return false;
+
+    /* Accept raw JSON object or fenced ```json ... ``` */
+    const char *start = text;
+    const char *fence = strstr(text, "```json");
+    if (fence) {
+        start = fence + 7;
+    } else {
+        while (*start == ' ' || *start == '\t' || *start == '\n' || *start == '\r') start++;
+    }
+    if (*start != '{') return false;
+
+    const char *end = strrchr(start, '}');
+    if (!end || end <= start) return false;
+    size_t jlen = (size_t)(end - start + 1);
+
+    artex_json_val_t *root = artex_json_parse(start, jlen);
+    if (!root || root->type != ARTEX_JSON_OBJECT) {
+        artex_json_free(root);
+        return false;
+    }
+
+    bool did_action = false;
+    const artex_json_val_t *actions = artex_json_get(root, "actions");
+    if (actions && actions->type == ARTEX_JSON_ARRAY) {
+        for (size_t i = 0; i < actions->u.arr.count; i++) {
+            const artex_json_val_t *item = actions->u.arr.items[i];
+            if (!item || item->type != ARTEX_JSON_OBJECT) continue;
+            const char *tname = artex_json_get_str(item, "action", "");
+            if (!tname[0]) tname = artex_json_get_str(item, "tool", "");
+            if (!tname[0]) continue;
+            const artex_json_val_t *args = artex_json_get(item, "args");
+            if (!args) args = artex_json_get(item, "input");
+            char *args_str = args ? artex_json_stringify(args) : strdup("{}");
+            char *tres = artex_tool_execute(eng->db, eng->traffic, task_id, owner_node_id, worker_name, tname, args_str);
+            free(args_str);
+            free(tres);
+            if (strcmp(tname, "record_fact") == 0 && out_recorded_fact) *out_recorded_fact = true;
+            did_action = true;
+        }
+    } else {
+        const char *tname = artex_json_get_str(root, "action", "");
+        if (!tname[0]) tname = artex_json_get_str(root, "tool", "");
+        if (tname[0]) {
+            const artex_json_val_t *args = artex_json_get(root, "args");
+            if (!args) args = artex_json_get(root, "input");
+            char *args_str = args ? artex_json_stringify(args) : strdup("{}");
+            char *tres = artex_tool_execute(eng->db, eng->traffic, task_id, owner_node_id, worker_name, tname, args_str);
+            free(args_str);
+            free(tres);
+            if (strcmp(tname, "record_fact") == 0 && out_recorded_fact) *out_recorded_fact = true;
+            did_action = true;
+        }
+    }
+
+    const char *rep = artex_json_get_str(root, "reply", "");
+    if (!rep[0]) rep = artex_json_get_str(root, "summary", "");
+    if (rep[0] && out_reply) *out_reply = strdup(rep);
+
+    artex_json_free(root);
+    return did_action;
+}
+
 static void run_planner_round(artex_engine_t *eng, int64_t task_id) {
     artex_task_t t;
     if (!artex_db_get_task(eng->db, task_id, &t)) return;
@@ -162,7 +230,11 @@ static void run_planner_round(artex_engine_t *eng, int64_t task_id) {
         };
         artex_llm_response_t resp = artex_llm_complete(eng->db, eng->pool, msgs, 2, NULL, 1024);
         if (resp.ok && resp.text && resp.text[0]) {
-            emit_activity(eng, task_id, 0, "planner", "text", "", false, resp.text, "");
+            char *clean_rep = NULL;
+            bool rec_fact = false;
+            dispatch_llm_actions(eng, task_id, 0, "planner", resp.text, &clean_rep, &rec_fact);
+            emit_activity(eng, task_id, 0, "planner", "text", "", false, clean_rep ? clean_rep : resp.text, "");
+            free(clean_rep);
         }
         artex_llm_response_free(&resp);
         artex_sb_free(&sys_sb);
@@ -188,10 +260,17 @@ static void execute_one_intent(artex_engine_t *eng, int64_t task_id, const artex
         };
         artex_llm_response_t resp = artex_llm_complete(eng->db, eng->pool, msgs, 2, NULL, 1024);
         if (resp.ok && resp.text && resp.text[0]) {
-            int64_t fid = artex_db_add_node(eng->db, task_id, "fact", "confirmed", 0, resp.text, "", "worker", "worker-1");
-            if (fid > 0) artex_db_add_edge(eng->db, task_id, intent->id, fid, "yields");
+            char *clean_rep = NULL;
+            bool rec_fact = false;
+            dispatch_llm_actions(eng, task_id, intent->id, "worker-1", resp.text, &clean_rep, &rec_fact);
+            const char *summary_txt = clean_rep ? clean_rep : resp.text;
+            if (!rec_fact) {
+                int64_t fid = artex_db_add_node(eng->db, task_id, "fact", "confirmed", 0, summary_txt, "", "worker", "worker-1");
+                if (fid > 0) artex_db_add_edge(eng->db, task_id, intent->id, fid, "yields");
+            }
             artex_db_update_node_state(eng->db, intent->id, "done", "");
-            emit_activity(eng, task_id, intent->id, "worker-1", "result", "", false, resp.text, "");
+            emit_activity(eng, task_id, intent->id, "worker-1", "result", "", false, summary_txt, "");
+            free(clean_rep);
         } else {
             artex_db_update_node_state(eng->db, intent->id, "blocked", resp.error);
             emit_activity(eng, task_id, intent->id, "worker-1", "result", "", true, resp.error, "");
@@ -428,7 +507,17 @@ char *artex_mainagent_chat(artex_engine_t *eng, int64_t task_id, const char *mes
         {"user", usr_sb.data, "", ""}
     };
     artex_llm_response_t resp = artex_llm_complete(eng->db, eng->pool, msgs, 2, NULL, 1024);
-    char *reply = resp.ok && resp.text ? strdup(resp.text) : strdup(resp.error);
+    char *reply = NULL;
+    if (resp.ok && resp.text && resp.text[0]) {
+        char *clean_rep = NULL;
+        bool rec_fact = false;
+        if (dispatch_llm_actions(eng, task_id, 0, "mainagent", resp.text, &clean_rep, &rec_fact)) {
+            artex_engine_notify_task(eng, task_id);
+        }
+        reply = clean_rep ? clean_rep : strdup(resp.text);
+    } else {
+        reply = strdup(resp.error);
+    }
     artex_llm_response_free(&resp);
     artex_sb_free(&sys_sb);
     artex_sb_free(&usr_sb);
