@@ -61,6 +61,11 @@ This produces a single binary `./artex` at the repository root and runs `build/t
 ## Usage
 
 ```bash
+# One-command orchestrated demo (starts mockAgent or Groq gateway, ./artex serve, runs a premade prompt, and launches the Raven GUI)
+./orchestrate.sh
+# Or with Groq or a custom prompt:
+GROQ_API_KEY=gsk_... ./orchestrate.sh "Check auth endpoints on http://acme.local:8080"
+
 # Run headless HTTP server (:8787), recording proxy (:8788), and engine
 ./artex serve -addr 127.0.0.1:8787 -data data -proxy 127.0.0.1:8788
 

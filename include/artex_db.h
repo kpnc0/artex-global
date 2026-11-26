@@ -276,6 +276,7 @@ typedef struct {
 
 /* Lifecycle */
 int artex_db_open(artex_db_t *db, const char *data_dir);
+int artex_db_reload(artex_db_t *db);
 void artex_db_close(artex_db_t *db);
 uint64_t artex_db_revision(artex_db_t *db);
 

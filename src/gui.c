@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 static artex_gui_context_t *g_gui_ctx = NULL;
@@ -1572,6 +1573,13 @@ int artex_gui_run(artex_db_t *db) {
     Rwindow_set_event_hook(window, on_window_event, (void *)(uintptr_t)graph);
 
     uint64_t last_rev = artex_db_revision(db);
+    struct stat st_buf;
+    time_t last_mtime = 0;
+    off_t last_size = 0;
+    if (db->journal_path[0] && stat(db->journal_path, &st_buf) == 0) {
+        last_mtime = st_buf.st_mtime;
+        last_size = st_buf.st_size;
+    }
     struct timespec last_frame_ts;
     clock_gettime(CLOCK_MONOTONIC, &last_frame_ts);
 
@@ -1587,6 +1595,14 @@ int artex_gui_run(artex_db_t *db) {
             artex_gui_update_animation((float)dt);
         } else {
             artex_gui_update_render_distance(graph);
+        }
+
+        if (db->journal_path[0] && stat(db->journal_path, &st_buf) == 0) {
+            if (st_buf.st_mtime != last_mtime || st_buf.st_size != last_size) {
+                last_mtime = st_buf.st_mtime;
+                last_size = st_buf.st_size;
+                artex_db_reload(db);
+            }
         }
 
         uint64_t cur_rev = artex_db_revision(db);

@@ -441,6 +441,22 @@ static void seed_default_rules(artex_db_t *db) {
     artex_db_set_setting(db, "builtin_intercept_v1", "1");
 }
 
+static void replay_journal_locked(artex_db_t *db) {
+    FILE *f = fopen(db->journal_path, "r");
+    if (!f) return;
+    char *line = (char *)malloc(16384);
+    if (!line) { fclose(f); return; }
+    db->suppress_journal = true;
+    while (fgets(line, 16384, f)) {
+        size_t l = strlen(line);
+        while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+        if (l > 0) apply_journal_line(db, line, l);
+    }
+    db->suppress_journal = false;
+    free(line);
+    fclose(f);
+}
+
 int artex_db_open(artex_db_t *db, const char *data_dir) {
     if (!db) return -1;
     memset(db, 0, sizeof(*db));
@@ -472,21 +488,35 @@ int artex_db_open(artex_db_t *db, const char *data_dir) {
         return -1;
     }
 
-    FILE *f = fopen(db->journal_path, "r");
-    if (f) {
-        db->suppress_journal = true;
-        char line[16384];
-        while (fgets(line, sizeof(line), f)) {
-            size_t l = strlen(line);
-            while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
-            if (l > 0) apply_journal_line(db, line, l);
-        }
-        db->suppress_journal = false;
-        fclose(f);
-    }
-
+    replay_journal_locked(db);
     seed_default_rules(db);
     db->revision++;
+    return 0;
+}
+
+int artex_db_reload(artex_db_t *db) {
+    if (!db) return -1;
+    pthread_rwlock_wrlock(&db->lock);
+    db->next_id = 0;
+    db->company_count = 0;
+    db->company_scope_count = 0;
+    db->asset_count = 0;
+    db->task_count = 0;
+    db->node_count = 0;
+    db->edge_count = 0;
+    db->anchor_count = 0;
+    db->constraint_count = 0;
+    db->task_scope_count = 0;
+    db->activity_count = 0;
+    db->profile_count = 0;
+    db->setting_count = 0;
+    db->intercept_rule_count = 0;
+    db->intercept_pending_count = 0;
+    db->audit_count = 0;
+    db->notify_channel_count = 0;
+    replay_journal_locked(db);
+    db->revision++;
+    pthread_rwlock_unlock(&db->lock);
     return 0;
 }
 
